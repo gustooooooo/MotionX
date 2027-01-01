@@ -1,27 +1,24 @@
 
-name: Gerar APK
+name: Gerar APK MotionX Studio
 
-on:
+'on':
   push:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
+    name: Compilar aplicativo Android
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
-      - name: Baixar arquivos
+      - name: Baixar arquivos do projeto
         uses: actions/checkout@v4
 
-      - name: Verificar ZIP
-        run: |
-          ls -la
-          test -f motionx-studio-etapa1.zip
-
-      - name: Extrair projeto
-        run: unzip -o motionx-studio-etapa1.zip -d projeto
-
-      - name: Configurar Java
+      - name: Configurar Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -32,12 +29,96 @@ jobs:
         with:
           gradle-version: '8.10.2'
 
-      - name: Compilar APK
-        working-directory: projeto
-        run: gradle :app:assembleDebug
+      - name: Localizar e extrair projeto
+        id: locate
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ZIP="motionx-studio-etapa1.zip"
+
+          if [ ! -f "$ZIP" ]; then
+            echo "ERRO: arquivo $ZIP não encontrado."
+            echo "Arquivos disponíveis:"
+            ls -lah
+            exit 1
+          fi
+
+          mkdir -p projeto
+          unzip -o "$ZIP" -d projeto
+
+          SETTINGS=$(find projeto -maxdepth 6 -type f \
+            \( -name settings.gradle -o -name settings.gradle.kts \) \
+            -print -quit)
+
+          if [ -z "$SETTINGS" ]; then
+            echo "ERRO: settings.gradle não encontrado no ZIP."
+            find projeto -maxdepth 4 -type f | head -100
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$SETTINGS")
+
+          if [ ! -f "$PROJECT_DIR/app/build.gradle" ] && \
+             [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
+            echo "ERRO: módulo app não encontrado."
+            ls -lah "$PROJECT_DIR"
+            exit 1
+          fi
+
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          echo "Projeto localizado em: $PROJECT_DIR"
+
+      - name: Verificar configuração Android
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Java:"
+          java -version
+          echo "Gradle:"
+          gradle --version
+          echo "Arquivos do projeto:"
+          ls -lah
+          echo "Módulo app:"
+          ls -lah app
+
+      - name: Compilar APK Debug
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        shell: bash
+        run: |
+          set -o pipefail
+
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew :app:assembleDebug \
+              --no-daemon --stacktrace 2>&1 | tee /tmp/motionx-build.log
+          else
+            gradle :app:assembleDebug \
+              --no-daemon --stacktrace 2>&1 | tee /tmp/motionx-build.log
+          fi
+
+      - name: Verificar APK gerado
+        if: success()
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        run: |
+          find app/build/outputs/apk -type f -name "*.apk" -print
+          test -n "$(find app/build/outputs/apk -type f -name '*.apk' -print -quit)"
 
       - name: Salvar APK
+        if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: motionx-apk
-          path: projeto/app/build/outputs/apk/debug/*.apk
+          name: MotionX-Studio-APK
+          path: ${{ steps.locate.outputs.project_dir }}/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Salvar log de erro
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MotionX-Logs
+          path: /tmp/motionx-build.log
+          if-no-files-found: ignore
+          retention-days: 7
